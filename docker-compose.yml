@@ -1,0 +1,173 @@
+x-kafka-env: &kafka-env
+  KAFKA_ENABLE_KRAFT: "yes"
+  KAFKA_KRAFT_CLUSTER_ID: "abcdefghijklmnopqrstuv"   # 22 chars
+  KAFKA_CFG_PROCESS_ROLES: "controller,broker"
+  KAFKA_CFG_CONTROLLER_LISTENER_NAMES: "CONTROLLER"
+  KAFKA_CFG_LISTENER_SECURITY_PROTOCOL_MAP: "PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT"
+  KAFKA_CFG_LISTENERS: "PLAINTEXT://:9092,CONTROLLER://:9093"
+  KAFKA_CFG_INTER_BROKER_LISTENER_NAME: "PLAINTEXT"
+  KAFKA_CFG_CONTROLLER_QUORUM_VOTERS: "1@kafka-1:9093,2@kafka-2:9093,3@kafka-3:9093"
+  KAFKA_CFG_AUTO_CREATE_TOPICS_ENABLE: "false"
+
+  KAFKA_CFG_NUM_PARTITIONS: "6"
+  KAFKA_CFG_DEFAULT_REPLICATION_FACTOR: "3"
+  KAFKA_CFG_MIN_INSYNC_REPLICAS: "2"
+
+x-kafka-common: &kafka-common
+  image: bitnamilegacy/kafka:latest
+  networks: [knet]
+  environment:
+    <<: *kafka-env
+  restart: unless-stopped
+
+x-worker-env: &worker-env
+  BOOTSTRAP: "kafka-1:9092,kafka-2:9092,kafka-3:9092"
+
+x-worker-base: &worker-base
+  build: ./backend
+  networks: [knet]
+  depends_on:
+    kafka-init:
+      condition: service_completed_successfully
+  restart: unless-stopped
+  environment:
+    <<: *worker-env
+
+services:
+  kafka-1:
+    <<: *kafka-common
+    container_name: kafka-1
+    environment:
+      <<: *kafka-env
+      KAFKA_CFG_NODE_ID: "1"
+      KAFKA_CFG_ADVERTISED_LISTENERS: "PLAINTEXT://kafka-1:9092"
+    ports:
+      - "9092:9092"
+    volumes:
+      - kafka1_data:/bitnami/kafka
+
+  kafka-2:
+    <<: *kafka-common
+    container_name: kafka-2
+    environment:
+      <<: *kafka-env
+      KAFKA_CFG_NODE_ID: "2"
+      KAFKA_CFG_ADVERTISED_LISTENERS: "PLAINTEXT://kafka-2:9092"
+    volumes:
+      - kafka2_data:/bitnami/kafka
+
+  kafka-3:
+    <<: *kafka-common
+    container_name: kafka-3
+    environment:
+      <<: *kafka-env
+      KAFKA_CFG_NODE_ID: "3"
+      KAFKA_CFG_ADVERTISED_LISTENERS: "PLAINTEXT://kafka-3:9092"
+    volumes:
+      - kafka3_data:/bitnami/kafka
+
+  kafka-init:
+    image: bitnamilegacy/kafka:latest
+    container_name: kafka-init
+    networks: [knet]
+    depends_on:
+      kafka-1:
+        condition: service_started
+      kafka-2:
+        condition: service_started
+      kafka-3:
+        condition: service_started
+    restart: on-failure
+    command:
+      - /bin/bash
+      - -lc
+      - |
+          set -euo pipefail
+          echo "Waiting for Kafka..."
+          for i in $(seq 1 60); do
+            /opt/bitnami/kafka/bin/kafka-topics.sh --bootstrap-server kafka-1:9092 --list >/dev/null 2>&1 && break
+            sleep 2
+          done
+
+          echo "Creating topics..."
+          /opt/bitnami/kafka/bin/kafka-topics.sh --bootstrap-server kafka-1:9092 --create --if-not-exists --topic retail.raw     --partitions 6 --replication-factor 3 --config min.insync.replicas=2
+          /opt/bitnami/kafka/bin/kafka-topics.sh --bootstrap-server kafka-1:9092 --create --if-not-exists --topic retail.clean   --partitions 6 --replication-factor 3 --config min.insync.replicas=2
+          /opt/bitnami/kafka/bin/kafka-topics.sh --bootstrap-server kafka-1:9092 --create --if-not-exists --topic retail.metrics --partitions 3 --replication-factor 3 --config min.insync.replicas=2
+          echo "topics ready"
+
+  prod-producer:
+    <<: *worker-base
+    container_name: prod-producer
+    volumes:
+      - ./data:/app/data:ro
+    environment:
+      <<: *worker-env
+      TOPIC_OUT: "retail.raw"
+      INPUT_GZ: "/app/data/online_retail_stream.jsonl.gz"
+      SLEEP_MODE: "random"
+      SLEEP_MS: "20"
+      PRODUCER_ACKS: "all"
+    command: ["python", "-m", "app.producer_app"]
+
+  dev-producer:
+    <<: *worker-base
+    container_name: dev-producer
+    volumes:
+      - ./data:/app/data:ro
+    environment:
+      <<: *worker-env
+      TOPIC_OUT: "retail.raw"
+      INPUT_GZ: "/app/data/online_retail_dev_50k.jsonl.gz"
+      SLEEP_MODE: "static"
+      SLEEP_MS: "10"
+      PRODUCER_ACKS: "all"
+    command: ["python", "-m", "app.producer_app"]
+
+  cleaner-consumer:
+    <<: *worker-base
+    container_name: cleaner-consumer
+    environment:
+      <<: *worker-env
+      TOPIC_IN: "retail.raw"
+      TOPIC_OUT: "retail.clean"
+      GROUP_ID: "cleaner-v1"
+    command: ["python", "-m", "app.consumer_cleaner_app"]
+
+  metrics-consumer:
+    <<: *worker-base
+    container_name: metrics-consumer
+    volumes:
+      - ./storage:/app/storage
+    environment:
+      <<: *worker-env
+      TOPIC_IN: "retail.clean"
+      TOPIC_OUT: "retail.metrics"
+      GROUP_ID: "metrics-v1"
+      SQLITE_PATH: "/app/storage/metrics.sqlite"
+      WINDOW_SEC: "5"
+      Z_TH: "4.0"
+      WARMUP_N: "200"
+    command: ["python", "-m", "app.consumer_metrics_app"]
+
+  streamlit-app:
+    build: ./frontend
+    container_name: streamlit-app
+    networks: [knet]
+    depends_on:
+      - metrics-consumer
+    ports:
+      - "8501:8501"
+    volumes:
+      - ./storage:/app/storage:ro
+    environment:
+      SQLITE_PATH: "/app/storage/metrics.sqlite"
+    command: ["streamlit", "run", "app.py", "--server.address=0.0.0.0", "--server.port=8501"]
+    restart: unless-stopped
+
+networks:
+  knet:
+
+volumes:
+  kafka1_data:
+  kafka2_data:
+  kafka3_data:
