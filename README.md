@@ -1,4 +1,4 @@
-# Online Retail Streaming  
+### Еременко Данил Тимофеевич, 25ИАД
 ---
 
 # 1. Исходные данные
@@ -81,7 +81,7 @@ https://archive.ics.uci.edu/static/public/352/online+retail.zip
 
 ---
 
-## 5. Имитация real-time сбора данных
+# 5. Имитация real-time сбора данных
 
 Сбор данных имитируется продюсерами:
 
@@ -92,9 +92,9 @@ https://archive.ics.uci.edu/static/public/352/online+retail.zip
 
 ---
 
-## 6. Online ML: детекция аномалий
+# 6. Online ML: детекция аномалий
 
-### 6.1 Основа метода
+## 6.1 Основа метода
 
 Используется алгоритм Welford для инкрементальной оценки:
 
@@ -114,7 +114,7 @@ https://archive.ics.uci.edu/static/public/352/online+retail.zip
 - `Z_TH` (по умолчанию 4.0)
 - `WARMUP_N` (по умолчанию 200 наблюдений)
 
-### 6.2 Типы аномалий
+## 6.2 Типы аномалий
 
 Аномалии разделены по типам:
 
@@ -131,7 +131,7 @@ https://archive.ics.uci.edu/static/public/352/online+retail.zip
 
 ---
 
-## 7. Kafka: топики и конфигурации
+# 7. Kafka: топики и конфигурации
 
 Основные топики:
 
@@ -146,7 +146,7 @@ https://archive.ics.uci.edu/static/public/352/online+retail.zip
 
 ---
 
-## 10. Проверка отказоустойчивости и различных конфигураций replication factor / ISR
+# 8. Проверка отказоустойчивости и различных конфигураций replication factor / ISR
 
 По умолчанию (конфиг как выше) запускаем Docker командой
 
@@ -154,7 +154,7 @@ https://archive.ics.uci.edu/static/public/352/online+retail.zip
 docker compose up --build
 ```
 
-### 10.1 Падение одного брокера в конфигурации по умолчания (rf = 3, isr = 2)
+## 8.1 Падение одного брокера в конфигурации по умолчания (rf = 3, isr = 2)
 
 После команды
 ```bash
@@ -168,12 +168,18 @@ docker compose pause kafka-2 kafka-3
 ```
 запись останавливается, так как ISR < min.insync.replicas; работа системы соответствует ожиданиям.
 
+### Конфигурация rf=1/isr=1:
+
+После команды
+```bash
+docker compose pause kafka-2
+```
+Запись прекращается, поскольку у kafka-2 не было реплик; работа системы соответствует ожиданиям.
+
 Конфигурация rf=2/isr=1:
 
+После команды
 ```bash
-sudo docker compose run --rm \
-  -e TOPIC_OUT=retail.raw_rf2isr1 \
-  -e INPUT_GZ=/app/data/online_retail_dev_50k.jsonl.gz \
-  -e SLEEP_MODE=static -e SLEEP_MS=5 \
-  test-producer
+docker compose pause kafka-2
 ```
+Запись продолжается (кластер может выбрать лидера из оставшейся ISR; minISR=1 допускает запись при 1 рабочей реплике); работа системы соответствует ожиданиям.
